@@ -41,7 +41,7 @@ jobs:
       - name: Bench (compile only)
         run: cargo bench --no-run
 
-      - uses: taiki-e/install-action@v2.90.14
+      - uses: taiki-e/install-action@v2.91.0
         with:
           tool: cargo-audit
 
