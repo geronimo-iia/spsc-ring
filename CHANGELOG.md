@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-17
+
+### Added
+
+- `AsyncProducer::try_send_slice(&self, src: &[T]) -> usize` (`T: Copy`, feature `async`) — non-blocking slice push that wakes a parked consumer once per batch
+- `AsyncConsumer::try_recv_batch(&self, dst: &mut Vec<T>, max: usize) -> Result<usize, TryRecvError>` (feature `async`) — exposed as `pub` for zero-future fast-path batch draining
+- `loom` model test `push_slice_and_pop_batch_all_interleavings`
+- `async_spsc_1M_slice_batch64` Criterion benchmark in `benches/async_throughput.rs`
+
+### Changed
+
+- Hoisted `head`/`tail` cursor updates and `closed` checks out of the inner loops in `Producer::push_slice`, `Consumer::pop_batch`, and `Consumer::pop_into_slice`
+- Aligned `WakerSlot` to 128 bytes (`#[cfg_attr(not(loom), repr(align(128)))]`) to eliminate false sharing between `rx_waker` and `tx_waker`
+- Hoisted `ThreadWaker` allocation out of `block_on` in `benches/async_throughput.rs` so measurements reflect ring/waker overhead rather than per-item `Arc::new`
+
 ## [0.2.0] — 2026-12-17
 
 ### Added
