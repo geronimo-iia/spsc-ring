@@ -49,7 +49,7 @@ Slice ops yield ~1.9× throughput over single-item path at chunk≥8.
 
 ```toml
 [dependencies]
-spsc-ring = "0.1"
+spsc-ring = "0.2"
 ```
 
 ```rust
