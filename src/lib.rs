@@ -407,12 +407,28 @@ impl<T: Copy> Producer<T> {
     /// the two cases — a full buffer is retriable, a disconnect is permanent.
     #[inline]
     pub fn push_slice(&self, src: &[T]) -> usize {
+        if src.is_empty() || self.inner.closed.load(Ordering::Acquire) {
+            return 0;
+        }
+        let rb = &*self.inner;
+        let mut tail = rb.tail.value.load(Ordering::Relaxed);
         let mut count = 0;
         for &item in src {
-            match self.try_push(item) {
-                Ok(()) => count += 1,
-                Err(_) => break,
+            let slot = &rb.slots[tail & rb.mask];
+            if slot.sequence.load(Ordering::Acquire) != tail {
+                break;
             }
+            slot.value.with_mut(|ptr| {
+                // SAFETY: Sole producer. Sequence check guarantees consumer finished reading this slot.
+                unsafe { (*ptr).write(item) };
+            });
+            let next = tail.wrapping_add(1);
+            slot.sequence.store(next, Ordering::Release);
+            tail = next;
+            count += 1;
+        }
+        if count > 0 {
+            rb.tail.value.store(tail, Ordering::Relaxed);
         }
         count
     }
@@ -558,15 +574,31 @@ impl<T> Consumer<T> {
     /// the two cases — an empty buffer may refill, a disconnect will not.
     #[inline]
     pub fn pop_batch(&self, dst: &mut Vec<T>, max: usize) -> usize {
+        if max == 0 {
+            return 0;
+        }
+        let rb = &*self.inner;
+        let cap = rb.mask.wrapping_add(1);
+        let mut head = rb.head.value.load(Ordering::Relaxed);
         let mut count = 0;
         while count < max {
-            match self.try_pop() {
-                Ok(v) => {
-                    dst.push(v);
-                    count += 1;
-                }
-                Err(_) => break,
+            let slot = &rb.slots[head & rb.mask];
+            let expected = head.wrapping_add(1);
+            if slot.sequence.load(Ordering::Acquire) != expected {
+                break;
             }
+            let value = slot.value.with_mut(|ptr| {
+                // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
+                unsafe { (*ptr).assume_init_read() }
+            });
+            slot.sequence
+                .store(head.wrapping_add(cap), Ordering::Release);
+            dst.push(value);
+            head = expected;
+            count += 1;
+        }
+        if count > 0 {
+            rb.head.value.store(head, Ordering::Relaxed);
         }
         count
     }
@@ -580,15 +612,31 @@ impl<T: Copy> Consumer<T> {
     /// the two cases — an empty buffer may refill, a disconnect will not.
     #[inline]
     pub fn pop_into_slice(&self, dst: &mut [T]) -> usize {
+        if dst.is_empty() {
+            return 0;
+        }
+        let rb = &*self.inner;
+        let cap = rb.mask.wrapping_add(1);
+        let mut head = rb.head.value.load(Ordering::Relaxed);
         let mut count = 0;
-        for slot in dst.iter_mut() {
-            match self.try_pop() {
-                Ok(v) => {
-                    *slot = v;
-                    count += 1;
-                }
-                Err(_) => break,
+        for out in dst.iter_mut() {
+            let slot = &rb.slots[head & rb.mask];
+            let expected = head.wrapping_add(1);
+            if slot.sequence.load(Ordering::Acquire) != expected {
+                break;
             }
+            let value = slot.value.with_mut(|ptr| {
+                // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
+                unsafe { (*ptr).assume_init_read() }
+            });
+            slot.sequence
+                .store(head.wrapping_add(cap), Ordering::Release);
+            *out = value;
+            head = expected;
+            count += 1;
+        }
+        if count > 0 {
+            rb.head.value.store(head, Ordering::Relaxed);
         }
         count
     }
@@ -1216,6 +1264,41 @@ mod loom_tests {
             producer.join().unwrap();
             let got = consumer.join().unwrap();
             assert_eq!(got, vec![7]);
+        });
+    }
+
+    /// Producer pushes a slice of two items; consumer drains with `pop_batch`.
+    /// Verifies batched cursor updates across all atomic reorderings.
+    #[test]
+    fn push_slice_and_pop_batch_all_interleavings() {
+        loom::model(|| {
+            let (tx, rx) = ring(2).expect("valid capacity");
+
+            let producer = thread::spawn(move || {
+                let mut sent = 0;
+                let src = [10usize, 20usize];
+                while sent < src.len() {
+                    let n = tx.push_slice(&src[sent..]);
+                    if n == 0 {
+                        thread::yield_now();
+                    }
+                    sent += n;
+                }
+            });
+
+            let consumer = thread::spawn(move || {
+                let mut got = Vec::new();
+                while got.len() < 2 {
+                    if rx.pop_batch(&mut got, 2) == 0 {
+                        thread::yield_now();
+                    }
+                }
+                got
+            });
+
+            producer.join().unwrap();
+            let got = consumer.join().unwrap();
+            assert_eq!(got, vec![10, 20]);
         });
     }
 }

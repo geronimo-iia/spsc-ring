@@ -6,6 +6,9 @@ use crate::{
     Consumer, InvalidCapacity, Producer, RecvError, SendError, TryRecvError, TrySendError, ring,
 };
 
+// Separate cache lines (128B covers both x86-64 spatial prefetcher and Apple Silicon 128B lines)
+// so producer (`rx_waker`) and consumer (`tx_waker`) never false-share `AsyncNotify`.
+#[cfg_attr(not(loom), repr(align(128)))]
 struct WakerSlot {
     waiting: AtomicBool,
     waker: Mutex<Option<Waker>>,
@@ -37,6 +40,7 @@ impl WakerSlot {
         fence(Ordering::SeqCst);
     }
 
+    #[inline]
     fn wake(&self) {
         // Pairs with the SeqCst fence in `register()`: ensures the preceding
         // ring push/pop/close is globally visible before we observe `waiting`.
@@ -154,6 +158,23 @@ impl<T> AsyncProducer<T> {
     }
 }
 
+impl<T: Copy> AsyncProducer<T> {
+    /// Attempts to push as many items from `src` as fit without awaiting,
+    /// waking a parked consumer once if at least one item was pushed.
+    ///
+    /// Returns the number of items pushed. If `count < src.len()`, call
+    /// [`AsyncProducer::is_disconnected`] to distinguish a full buffer from a
+    /// dropped consumer.
+    #[inline]
+    pub fn try_send_slice(&self, src: &[T]) -> usize {
+        let count = self.tx().push_slice(src);
+        if count > 0 {
+            self.notify.rx_waker.wake();
+        }
+        count
+    }
+}
+
 impl<T> Drop for AsyncProducer<T> {
     fn drop(&mut self) {
         // Drop the inner Producer first so `closed = true` is visible before waking the consumer.
@@ -205,13 +226,37 @@ impl<T> AsyncConsumer<T> {
         Ok(value)
     }
 
+    /// Attempts to drain up to `max` available items into `dst` without awaiting,
+    /// waking a parked producer once if at least one item was popped.
+    ///
+    /// Returns `Ok(0)` immediately if `max == 0`.
+    ///
+    /// # Errors
+    ///
+    /// - [`TryRecvError::Empty`] — buffer is empty; try again later.
+    /// - [`TryRecvError::Disconnected`] — producer has been dropped and buffer is empty.
     #[inline]
-    fn try_recv_batch(&self, dst: &mut Vec<T>, max: usize) -> Result<usize, TryRecvError> {
-        let first = self.rx().try_pop()?;
-        dst.push(first);
-        let rest = self.rx().pop_batch(dst, max - 1);
-        self.notify.tx_waker.wake();
-        Ok(1 + rest)
+    pub fn try_recv_batch(&self, dst: &mut Vec<T>, max: usize) -> Result<usize, TryRecvError> {
+        if max == 0 {
+            return Ok(0);
+        }
+        let rx = self.rx();
+        let count = rx.pop_batch(dst, max);
+        if count > 0 {
+            self.notify.tx_waker.wake();
+            return Ok(count);
+        }
+        if rx.is_disconnected() {
+            // Re-check after Acquire load of `closed` so items pushed right before
+            // producer drop are never lost.
+            let drained = rx.pop_batch(dst, max);
+            if drained > 0 {
+                self.notify.tx_waker.wake();
+                return Ok(drained);
+            }
+            return Err(TryRecvError::Disconnected);
+        }
+        Err(TryRecvError::Empty)
     }
 
     /// Receives a value, awaiting until one is available or the producer drops.
@@ -490,5 +535,40 @@ mod tests {
             assert_eq!(received.len(), count);
             assert!(received.into_iter().eq(0..count));
         }
+    }
+
+    #[test]
+    fn async_try_send_slice_and_try_recv_batch() {
+        let (tx, rx) = async_ring::<u32>(4).unwrap();
+        let mut dst = Vec::new();
+        assert_eq!(rx.try_recv_batch(&mut dst, 4), Err(TryRecvError::Empty));
+        assert_eq!(rx.try_recv_batch(&mut dst, 0), Ok(0));
+
+        assert_eq!(tx.try_send_slice(&[10, 20, 30, 40, 50]), 4);
+        assert_eq!(rx.try_recv_batch(&mut dst, 2), Ok(2));
+        assert_eq!(dst, vec![10, 20]);
+
+        drop(tx);
+        assert_eq!(rx.try_recv_batch(&mut dst, 8), Ok(2));
+        assert_eq!(dst, vec![10, 20, 30, 40]);
+        assert_eq!(
+            rx.try_recv_batch(&mut dst, 8),
+            Err(TryRecvError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn async_try_send_slice_wakes_parked_receiver() {
+        let (tx, mut rx) = async_ring::<u32>(4).unwrap();
+        let consumer = thread::spawn(move || {
+            let mut dst = Vec::new();
+            let n = block_on(rx.recv_batch(&mut dst, 4)).unwrap();
+            (n, dst)
+        });
+        thread::yield_now();
+        assert_eq!(tx.try_send_slice(&[1, 2, 3]), 3);
+        let (n, dst) = consumer.join().unwrap();
+        assert!(n >= 1);
+        assert_eq!(&dst[..n], &[1, 2, 3][..n]);
     }
 }
