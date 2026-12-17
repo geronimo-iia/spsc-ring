@@ -24,8 +24,10 @@ benches/
 examples/
   basic.rs            # try_push / try_pop single-item loop
   bulk.rs             # push_slice / pop_into_slice batch throughput
+  pop_batch.rs        # pop_batch non-Copy batch drain
   wait_strategy.rs    # blocking push / pop with WaitStrategy
   disconnect.rs       # producer drops early; consumer drains then exits
+  async_ring.rs       # opt-in async_ring send / recv_batch (--features async)
 .claude/
   plans/              # implementation plans (YYYY-MM-DD-<feature-name>.md)
 ```

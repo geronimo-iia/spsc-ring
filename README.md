@@ -167,14 +167,18 @@ loop {
 |------|-------------|
 | [`examples/basic.rs`](examples/basic.rs) | `try_push` / `try_pop` single-item loop |
 | [`examples/bulk.rs`](examples/bulk.rs) | `push_slice` / `pop_into_slice` batch throughput |
+| [`examples/pop_batch.rs`](examples/pop_batch.rs) | `pop_batch` non-`Copy` batch drain (`String`) |
 | [`examples/wait_strategy.rs`](examples/wait_strategy.rs) | blocking `push` / `pop` with `WaitStrategy` |
 | [`examples/disconnect.rs`](examples/disconnect.rs) | producer drops early; consumer drains then exits on disconnect |
+| [`examples/async_ring.rs`](examples/async_ring.rs) | opt-in `async_ring` with `send` / `recv_batch` (`--features async`) |
 
 ```bash
 cargo run --example basic
 cargo run --example bulk
+cargo run --example pop_batch
 cargo run --example wait_strategy
 cargo run --example disconnect
+cargo run --example async_ring --features async
 ```
 
 ## MSRV
