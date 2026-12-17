@@ -533,6 +533,29 @@ impl<T> Consumer<T> {
             }
         }
     }
+
+    /// Drains up to `max` available items into `dst`, returning the count popped.
+    ///
+    /// Unlike [`Consumer::pop_into_slice`], this method does not require `T: Copy`
+    /// and can batch-drain owned types such as `Vec<u8>`, `String`, or `Arc<[u8]>`.
+    ///
+    /// Stops early if the buffer is empty or the producer has been dropped.
+    /// If `count < max`, call [`Consumer::is_disconnected`] to distinguish
+    /// the two cases — an empty buffer may refill, a disconnect will not.
+    #[inline]
+    pub fn pop_batch(&self, dst: &mut Vec<T>, max: usize) -> usize {
+        let mut count = 0;
+        while count < max {
+            match self.try_pop() {
+                Ok(v) => {
+                    dst.push(v);
+                    count += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        count
+    }
 }
 
 impl<T: Copy> Consumer<T> {
@@ -1025,6 +1048,64 @@ mod tests {
         tx.try_push(1).unwrap();
         assert_eq!(rx.pop_into_slice(&mut []), 0);
         assert_eq!(rx.try_pop(), Ok(1));
+    }
+
+    #[test]
+    fn pop_batch_empty_buffer() {
+        let (_tx, rx) = ring::<String>(4).unwrap();
+        let mut dst = Vec::new();
+        assert_eq!(rx.pop_batch(&mut dst, 4), 0);
+        assert!(dst.is_empty());
+    }
+
+    #[test]
+    fn pop_batch_zero_max_is_noop() {
+        let (tx, rx) = ring::<String>(4).unwrap();
+        tx.try_push(String::from("keep")).unwrap();
+        let mut dst = Vec::new();
+        assert_eq!(rx.pop_batch(&mut dst, 0), 0);
+        assert!(dst.is_empty());
+        assert_eq!(rx.try_pop(), Ok(String::from("keep")));
+    }
+
+    #[test]
+    fn pop_batch_partial_drain() {
+        let (tx, rx) = ring::<String>(8).unwrap();
+        tx.try_push(String::from("alpha")).unwrap();
+        tx.try_push(String::from("beta")).unwrap();
+        let mut dst = vec![String::from("existing")];
+        let popped = rx.pop_batch(&mut dst, 8);
+        assert_eq!(popped, 2);
+        assert_eq!(dst, vec!["existing", "alpha", "beta"]);
+    }
+
+    #[test]
+    fn pop_batch_capped_by_max() {
+        let (tx, rx) = ring::<String>(8).unwrap();
+        for i in 0..6 {
+            tx.try_push(format!("msg-{i}")).unwrap();
+        }
+        let mut dst = Vec::new();
+        let popped = rx.pop_batch(&mut dst, 3);
+        assert_eq!(popped, 3);
+        assert_eq!(dst, vec!["msg-0", "msg-1", "msg-2"]);
+        assert_eq!(rx.try_pop(), Ok(String::from("msg-3")));
+    }
+
+    #[test]
+    fn pop_batch_drains_on_disconnect() {
+        let (tx, rx) = ring::<String>(8).unwrap();
+        tx.try_push(String::from("one")).unwrap();
+        tx.try_push(String::from("two")).unwrap();
+        tx.try_push(String::from("three")).unwrap();
+        drop(tx);
+
+        let mut dst = Vec::new();
+        let popped = rx.pop_batch(&mut dst, 8);
+        assert_eq!(popped, 3);
+        assert_eq!(dst, vec!["one", "two", "three"]);
+        assert!(rx.is_disconnected());
+        assert_eq!(rx.pop_batch(&mut dst, 8), 0);
     }
 }
 
