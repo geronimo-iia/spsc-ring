@@ -23,9 +23,9 @@ If you need more — multi-producer, consumer dependency graphs, pipeline fan-ou
 
 - **Lock-free SPSC** — sequence-number protocol, Acquire/Release only
 - **Cache-line padded** — producer/consumer cursors on separate cache lines (false-sharing eliminated by design)
-- **Zero dependencies** — pure `std`, no optional feature flags pulling in extra crates
+- **Zero dependencies** — pure `std` by default (`default = []`), plus an opt-in zero-dependency `async` feature
 - **Compile-time SPSC contract** — `Producer<T>` and `Consumer<T>` are `Send` but not `Clone` and not `Sync` — sharing a half across threads is a compile error
-- **Minimal surface** — `try_push`, `try_pop`, `push_slice`, `pop_into_slice`, `len` — nothing else to audit
+- **Minimal surface** — `try_push`, `try_pop`, `push_slice`, `pop_into_slice`, `pop_batch`, `len`, plus opt-in `async_ring` — small and auditable
 
 ## Performance
 
@@ -151,8 +151,15 @@ loop {
 | `Producer::is_empty()`               | Returns `true` if buffer appears empty.                                                                             |
 | `Producer::is_full()`                | Returns `true` if buffer appears full.                                                                              |
 | `Consumer::is_empty()`               | Returns `true` if buffer appears empty.                                                                             |
-| `Producer::push_slice(&[T])`         | Push items from slice until full or disconnected. Returns count pushed. Requires `T: Copy`.                         |
-| `Consumer::pop_into_slice(&mut [T])` | Pop items into slice until empty, full, or disconnected. Returns count popped. Requires `T: Copy`.                  |
+| `Producer::push_slice(&[T])`                      | Push items from slice until full or disconnected. Returns count pushed. Requires `T: Copy`.                                       |
+| `Consumer::pop_into_slice(&mut [T])`              | Pop items into slice until empty, full, or disconnected. Returns count popped. Requires `T: Copy`.                                |
+| `Consumer::pop_batch(&mut Vec<T>, usize)`         | Drain up to `max` available items into `dst` (works for non-`Copy` types). Returns count popped.                                  |
+| `async_ring<T>(capacity)` *(feature `async`)*     | Create async SPSC pair `Ok((AsyncProducer<T>, AsyncConsumer<T>))` or `Err(InvalidCapacity)`.                                      |
+| `AsyncProducer::send(T).await` *(feature `async`)*| Async push with backpressure. Returns `Err(SendError(T))` if consumer dropped.                                                    |
+| `AsyncProducer::try_send(T)` *(feature `async`)*  | Non-blocking push that wakes a parked async consumer.                                                                             |
+| `AsyncConsumer::recv().await` *(feature `async`)* | Async pop. Returns `Err(RecvError)` if producer dropped and buffer empty.                                                         |
+| `AsyncConsumer::try_recv()` *(feature `async`)*   | Non-blocking pop that wakes a parked async producer.                                                                              |
+| `AsyncConsumer::recv_batch(&mut Vec<T>, usize).await` *(feature `async`)* | Await at least one item and drain up to `max` items into `dst`. Returns `Err(RecvError)` on disconnect when empty. |
 
 ## Examples
 
