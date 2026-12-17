@@ -49,12 +49,13 @@ Slice ops yield ~1.9× throughput over single-item path at chunk≥8.
 
 Measured with `cargo bench --bench async_throughput --features async` (1M `usize` items, minimal `std` `ThreadWaker` + `thread::park`/`unpark` executor):
 
-| Benchmark                  | Median (ms) | ± σ (ms) | Throughput   |
-|----------------------------|-------------|----------|--------------|
-| async_spsc_1M_send_recv    | 30.80       | ± 1.30   | ~32.5M ev/s  |
-| async_spsc_1M_recv_batch64 | 50.86       | ± 22.89  | ~19.7M ev/s  |
+| Benchmark                    | Median (ms) | Throughput   |
+|------------------------------|-------------|--------------|
+| async_spsc_1M_send_recv      | 14.87       | ~67.2M ev/s  |
+| async_spsc_1M_recv_batch64   | 34.33       | ~29.1M ev/s  |
+| async_spsc_1M_slice_batch64  | 10.88       | ~91.9M ev/s  |
 
-Median of 3 runs, ±σ across runs. Includes `SeqCst` fence checks per `try_send`/`try_recv` and OS thread park/unpark wakeups on empty/full transitions.
+Measured on 1024-slot ring with reused `ThreadWaker`. Batching producer sends via `try_send_slice` amortises the `SeqCst` wakeup check and avoids consumer park/unpark thrashing.
 
 ## Usage
 
@@ -168,8 +169,10 @@ loop {
 | `async_ring<T>(capacity)` *(feature `async`)*     | Create async SPSC pair `Ok((AsyncProducer<T>, AsyncConsumer<T>))` or `Err(InvalidCapacity)`.                                      |
 | `AsyncProducer::send(T).await` *(feature `async`)*| Async push with backpressure. Returns `Err(SendError(T))` if consumer dropped.                                                    |
 | `AsyncProducer::try_send(T)` *(feature `async`)*  | Non-blocking push that wakes a parked async consumer.                                                                             |
+| `AsyncProducer::try_send_slice(&[T])` *(feature `async`)* | Non-blocking slice push (`T: Copy`) that wakes a parked async consumer once per batch.                                    |
 | `AsyncConsumer::recv().await` *(feature `async`)* | Async pop. Returns `Err(RecvError)` if producer dropped and buffer empty.                                                         |
 | `AsyncConsumer::try_recv()` *(feature `async`)*   | Non-blocking pop that wakes a parked async producer.                                                                              |
+| `AsyncConsumer::try_recv_batch(&mut Vec<T>, usize)` *(feature `async`)* | Non-blocking batch drain into `dst` (works for non-`Copy` types) that wakes a parked producer once per batch.             |
 | `AsyncConsumer::recv_batch(&mut Vec<T>, usize).await` *(feature `async`)* | Await at least one item and drain up to `max` items into `dst`. Returns `Err(RecvError)` on disconnect when empty. |
 
 ## Examples
