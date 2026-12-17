@@ -45,6 +45,17 @@ Median of 3 runs, ±σ across runs. Results vary by hardware and thermal state.
 
 Slice ops yield ~1.9× throughput over single-item path at chunk≥8.
 
+### Async (`--features async`)
+
+Measured with `cargo bench --bench async_throughput --features async` (1M `usize` items, minimal `std` `ThreadWaker` + `thread::park`/`unpark` executor):
+
+| Benchmark                   | 95% CI (ms)                 | Point Estimate (ms) | Throughput |
+|-----------------------------|-----------------------------|---------------------|------------|
+| async_spsc_1M_send_recv     | [30.402, 31.242]            | 30.795              | ~32.5M ev/s |
+| async_spsc_1M_recv_batch64  | [43.733, 47.141]            | 45.437              | ~22.0M ev/s |
+
+Includes `SeqCst` fence checks per `try_send`/`try_recv` and OS thread park/unpark wakeups on empty/full transitions.
+
 ## Usage
 
 ```toml
