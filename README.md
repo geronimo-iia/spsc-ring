@@ -17,7 +17,7 @@ False sharing — the invisible performance killer — is eliminated by padding 
 
 The pattern is compelling enough that I had to explore it hands-on. `spsc-ring` is the result.
 
-If you need more — multi-producer, consumer dependency graphs, pipeline fan-out, async, or static allocation — the Rust ecosystem has you covered: [disruptor-rs](https://crates.io/crates/disruptor), [rtrb](https://crates.io/crates/rtrb), [ringbuf](https://crates.io/crates/ringbuf).
+If you need more — multi-producer, consumer dependency graphs, pipeline fan-out, or static allocation — the Rust ecosystem has you covered: [disruptor-rs](https://crates.io/crates/disruptor), [rtrb](https://crates.io/crates/rtrb), [ringbuf](https://crates.io/crates/ringbuf).
 
 ## Features
 
@@ -143,6 +143,33 @@ loop {
         Ok(v) => println!("got {v}"),
         Err(TryRecvError::Empty) => std::hint::spin_loop(),
         Err(TryRecvError::Disconnected) => break,
+    }
+}
+```
+
+### Async (`--features async`)
+
+Enable the zero-dependency `async` feature to bridge dedicated OS threads and any async runtime (`tokio`, `smol`, `embassy`, etc.):
+
+```toml
+[dependencies]
+spsc-ring = { version = "0.2", features = ["async"] }
+```
+
+```rust,ignore
+use spsc_ring::async_ring;
+
+let (tx, mut rx) = async_ring::<String>(64).unwrap();
+
+// Producer (OS thread or async task):
+tx.try_send(String::from("frame-0")).unwrap();
+drop(tx);
+
+// Consumer (any async runtime):
+let mut batch = Vec::with_capacity(32);
+while let Ok(n) = rx.recv_batch(&mut batch, 32).await {
+    for frame in batch.drain(..) {
+        println!("{frame}");
     }
 }
 ```
