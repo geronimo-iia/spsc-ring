@@ -46,25 +46,70 @@
 #![deny(missing_docs)]
 #![allow(unsafe_code)]
 
-use std::cell::{Cell, UnsafeCell};
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(not(loom))]
+mod sync {
+    pub(crate) use std::sync::Arc;
+    pub(crate) use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[repr(transparent)]
+    pub(crate) struct UnsafeCell<T>(std::cell::UnsafeCell<T>);
+
+    impl<T> UnsafeCell<T> {
+        #[inline]
+        pub(crate) const fn new(value: T) -> Self {
+            Self(std::cell::UnsafeCell::new(value))
+        }
+
+        #[inline]
+        pub(crate) fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R {
+            f(self.0.get())
+        }
+    }
+}
+
+#[cfg(loom)]
+mod sync {
+    pub(crate) use loom::cell::UnsafeCell;
+    pub(crate) use loom::sync::Arc;
+    pub(crate) use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+}
+
+use sync::{Arc, AtomicBool, AtomicUsize, Ordering, UnsafeCell};
+
+#[cfg(not(loom))]
 const CACHE_LINE: usize = 64;
 
+#[cfg(not(loom))]
 #[repr(C)]
 struct PaddedAtomicUsize {
     value: AtomicUsize,
     _pad: [u8; CACHE_LINE - size_of::<AtomicUsize>()],
 }
 
+#[cfg(not(loom))]
 impl PaddedAtomicUsize {
     const fn new(v: usize) -> Self {
         Self {
             value: AtomicUsize::new(v),
             _pad: [0; CACHE_LINE - size_of::<AtomicUsize>()],
+        }
+    }
+}
+
+#[cfg(loom)]
+struct PaddedAtomicUsize {
+    value: AtomicUsize,
+}
+
+#[cfg(loom)]
+impl PaddedAtomicUsize {
+    fn new(v: usize) -> Self {
+        Self {
+            value: AtomicUsize::new(v),
         }
     }
 }
@@ -98,9 +143,11 @@ impl<T> Drop for RingBuffer<T> {
         let tail = self.tail.value.load(Ordering::Relaxed);
         while head != tail {
             let slot = &self.slots[head & self.mask];
-            // SAFETY: head != tail means producer wrote this slot and consumer
-            // has not yet read it. No other thread is alive (both halves dropped).
-            unsafe { (*slot.value.get()).assume_init_drop() };
+            slot.value.with_mut(|ptr| {
+                // SAFETY: head != tail means producer wrote this slot and consumer
+                // has not yet read it. No other thread is alive (both halves dropped).
+                unsafe { (*ptr).assume_init_drop() };
+            });
             head = head.wrapping_add(1);
         }
     }
@@ -243,10 +290,13 @@ impl<T> Producer<T> {
             return Err(TrySendError::Full(value));
         }
 
-        // SAFETY: Sole producer. Sequence check guarantees consumer finished reading this slot.
-        unsafe { (*slot.value.get()).write(value) };
-        slot.sequence.store(tail + 1, Ordering::Release);
-        rb.tail.value.store(tail + 1, Ordering::Relaxed);
+        slot.value.with_mut(|ptr| {
+            // SAFETY: Sole producer. Sequence check guarantees consumer finished reading this slot.
+            unsafe { (*ptr).write(value) };
+        });
+        let next = tail.wrapping_add(1);
+        slot.sequence.store(next, Ordering::Release);
+        rb.tail.value.store(next, Ordering::Relaxed);
         Ok(())
     }
 
@@ -378,15 +428,22 @@ impl<T> Consumer<T> {
         let slot = &rb.slots[head & rb.mask];
         let seq = slot.sequence.load(Ordering::Acquire);
 
-        if seq != head + 1 {
+        let expected = head.wrapping_add(1);
+        if seq != expected {
             if rb.closed.load(Ordering::Acquire) {
                 // Re-check seq: the Acquire on closed synchronizes with the producer's
                 // Release writes, making any last push visible. Without this re-check,
                 // items written just before the producer dropped could be silently lost.
-                if slot.sequence.load(Ordering::Acquire) == head + 1 {
-                    let value = unsafe { (*slot.value.get()).assume_init_read() };
-                    slot.sequence.store(head + rb.mask + 1, Ordering::Release);
-                    rb.head.value.store(head + 1, Ordering::Relaxed);
+                if slot.sequence.load(Ordering::Acquire) == expected {
+                    // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
+                    let value = slot
+                        .value
+                        .with_mut(|ptr| unsafe { (*ptr).assume_init_read() });
+                    slot.sequence.store(
+                        head.wrapping_add(rb.mask).wrapping_add(1),
+                        Ordering::Release,
+                    );
+                    rb.head.value.store(expected, Ordering::Relaxed);
                     return Ok(value);
                 }
                 return Err(TryRecvError::Disconnected);
@@ -397,9 +454,14 @@ impl<T> Consumer<T> {
         // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
         // assume_init_read performs a bitwise copy — safe because the producer wrote
         // a valid T and we release the slot immediately after, ensuring no double-read.
-        let value = unsafe { (*slot.value.get()).assume_init_read() };
-        slot.sequence.store(head + rb.mask + 1, Ordering::Release);
-        rb.head.value.store(head + 1, Ordering::Relaxed);
+        let value = slot
+            .value
+            .with_mut(|ptr| unsafe { (*ptr).assume_init_read() });
+        slot.sequence.store(
+            head.wrapping_add(rb.mask).wrapping_add(1),
+            Ordering::Release,
+        );
+        rb.head.value.store(expected, Ordering::Relaxed);
         Ok(value)
     }
 
@@ -965,7 +1027,7 @@ mod tests {
 
 #[cfg(loom)]
 mod loom_tests {
-    use super::ring;
+    use super::{TryRecvError, ring};
     use loom::thread;
 
     /// Loom explores all thread interleavings of a single push followed by a
@@ -1000,13 +1062,13 @@ mod loom_tests {
                 loop {
                     match tx.try_push(1usize) {
                         Ok(()) => break,
-                        Err(_) => loom::hint::spin_loop(),
+                        Err(_) => thread::yield_now(),
                     }
                 }
                 loop {
                     match tx.try_push(2usize) {
                         Ok(()) => break,
-                        Err(_) => loom::hint::spin_loop(),
+                        Err(_) => thread::yield_now(),
                     }
                 }
             });
@@ -1016,7 +1078,7 @@ mod loom_tests {
                 while got.len() < 2 {
                     match rx.try_pop() {
                         Ok(v) => got.push(v),
-                        Err(_) => loom::hint::spin_loop(),
+                        Err(_) => thread::yield_now(),
                     }
                 }
                 got
@@ -1025,6 +1087,37 @@ mod loom_tests {
             producer.join().unwrap();
             let got = consumer.join().unwrap();
             assert_eq!(got, vec![1, 2]);
+        });
+    }
+
+    /// Producer pushes an item and immediately drops; consumer drains until
+    /// `Disconnected`. Verifies that the disconnect re-check never loses an
+    /// in-flight item across all atomic reorderings.
+    #[test]
+    fn producer_drop_while_item_in_flight() {
+        loom::model(|| {
+            let (tx, rx) = ring(2).expect("valid capacity");
+
+            let producer = thread::spawn(move || {
+                tx.try_push(7usize).expect("buffer has capacity");
+                drop(tx);
+            });
+
+            let consumer = thread::spawn(move || {
+                let mut got = Vec::new();
+                loop {
+                    match rx.try_pop() {
+                        Ok(v) => got.push(v),
+                        Err(TryRecvError::Empty) => thread::yield_now(),
+                        Err(TryRecvError::Disconnected) => break,
+                    }
+                }
+                got
+            });
+
+            producer.join().unwrap();
+            let got = consumer.join().unwrap();
+            assert_eq!(got, vec![7]);
         });
     }
 }
