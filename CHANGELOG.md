@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-17
+
+### Added
+
+- `Consumer::pop_batch(&self, dst: &mut Vec<T>, max: usize) -> usize` — non-`Copy` batch drain for owned types such as `Vec<u8>`, `String`, or `Arc<[u8]>`
+- Opt-in zero-dependency `async` feature (`default = []` remains zero-dependency):
+  - `async_ring<T: Send>(capacity) -> Result<(AsyncProducer<T>, AsyncConsumer<T>), InvalidCapacity>`
+  - `AsyncProducer<T>` with `send(&mut self, T).await` and `try_send(&self, T)`
+  - `AsyncConsumer<T>` with `recv(&mut self).await`, `try_recv(&self)`, and `recv_batch(&mut self, &mut Vec<T>, usize).await`
+  - Lost-wakeup-free `WakerSlot` (`SeqCst` fence handshake) and automatic peer wake on `Drop`
+- `[package.metadata.docs.rs] all-features = true` in `Cargo.toml`
+- `loom` model test `producer_drop_while_item_in_flight` for disconnect-drain interleavings
+- Dependabot auto-merge workflow (`.github/workflows/dependabot.yml`)
+
+### Changed
+
+- Strict `[lints.clippy]` enforcement in `Cargo.toml`: `pedantic`, `undocumented_unsafe_blocks = "deny"`, and `cognitive_complexity`
+- Parallelized CI and Release workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) with rustdoc (`-D warnings`), `--no-default-features` zero-dependency assertion, `--all-features` test matrix, PR Miri checks, `cargo publish --dry-run`, and pre-release tag gating
+
+### Fixed
+
+- Added `mod sync` shim switching between `std` and `loom` (`Arc`, `AtomicBool`, `AtomicUsize`, `UnsafeCell`, `Mutex`, `fence`) under `#[cfg(loom)]` so `loom::model` genuinely intercepts atomic reorderings in `RingBuffer`
+- Switched cursor and sequence arithmetic across `try_push`, `try_pop`, and `Drop` to `.wrapping_add(...)`
+
 ## [0.1.0] — 2026-07-29
 
 ### Added

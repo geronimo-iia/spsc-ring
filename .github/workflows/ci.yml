@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: spsc-ring-ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,6 +17,49 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy (--no-default-features)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
+
+      - name: Clippy (--all-features)
+        run: cargo clippy --all-features --all-targets -- -D warnings
+
+      - name: Rustdoc (--no-default-features)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --no-default-features
+
+      - name: Rustdoc (--all-features)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --all-features
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -22,49 +68,76 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
-          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Verify zero default runtime dependencies
+        run: |
+          deps=$(cargo tree --no-default-features -e normal --prefix none | tail -n +2)
+          if [ -n "$deps" ]; then
+            echo "Unexpected runtime dependencies with --no-default-features:"
+            echo "$deps"
+            exit 1
+          fi
 
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+      - name: Test (--no-default-features)
+        run: cargo test --no-default-features
 
-      - name: Build
-        run: cargo build
+      - name: Test (--all-features)
+        run: cargo test --all-features
 
-      - name: Test
-        run: cargo test
+      - name: Bench (compile only, --no-default-features)
+        run: cargo bench --no-default-features --no-run
 
-      - name: Bench (compile only)
-        run: cargo bench --no-run
+      - name: Bench (compile only, --all-features)
+        run: cargo bench --all-features --no-run
+
+      - name: Publish dry-run
+        run: cargo publish --dry-run
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
 
       - uses: taiki-e/install-action@v2.91.0
         with:
           tool: cargo-audit
 
       - name: Security audit
-        run: cargo audit
+        run: |
+          cargo generate-lockfile
+          cargo audit
 
   miri:
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: nightly
           components: miri
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Miri
+      - name: Miri (--no-default-features)
         env:
           MIRIFLAGS: -Zmiri-strict-provenance
-        run: cargo +nightly miri test
+        run: cargo +nightly miri test --no-default-features
+
+      - name: Miri (--all-features)
+        env:
+          MIRIFLAGS: -Zmiri-strict-provenance
+        run: cargo +nightly miri test --all-features
 
   loom:
     runs-on: ubuntu-latest
@@ -76,6 +149,11 @@ jobs:
           toolchain: "1.95"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Loom
-        run: RUSTFLAGS="--cfg loom" cargo test loom_tests
+      - name: Loom (--no-default-features)
+        run: RUSTFLAGS="--cfg loom" cargo test --no-default-features --lib loom_tests
+
+      - name: Loom (--all-features)
+        run: RUSTFLAGS="--cfg loom" cargo test --all-features --lib loom_tests

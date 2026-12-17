@@ -12,7 +12,7 @@ fn main() {
             sent += tx.push_slice(&data_clone[sent..]);
             std::hint::spin_loop();
         }
-        println!("pushed {} items in bulk", sent);
+        println!("pushed {sent} items in bulk");
     });
 
     let consumer = thread::spawn(move || {

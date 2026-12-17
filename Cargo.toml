@@ -1,6 +1,6 @@
 [package]
 name = "spsc-ring"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,14 @@ documentation = "https://docs.rs/spsc-ring"
 keywords = ["spsc", "ring-buffer", "lock-free", "concurrency", "queue"]
 categories = ["concurrency", "data-structures"]
 
+[features]
+default = []
+async = []
+
 [dependencies]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [target.'cfg(loom)'.dependencies]
 loom = { version = "0.7", features = ["checkpoint"] }
@@ -21,6 +28,20 @@ criterion = { version = "0.8", features = ["html_reports"] }
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+cognitive_complexity = "warn"
+
 [[bench]]
 name = "throughput"
 harness = false
+
+[[bench]]
+name = "async_throughput"
+harness = false
+required-features = ["async"]
+
+[[example]]
+name = "async_ring"
+required-features = ["async"]

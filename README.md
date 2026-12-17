@@ -23,9 +23,9 @@ If you need more — multi-producer, consumer dependency graphs, pipeline fan-ou
 
 - **Lock-free SPSC** — sequence-number protocol, Acquire/Release only
 - **Cache-line padded** — producer/consumer cursors on separate cache lines (false-sharing eliminated by design)
-- **Zero dependencies** — pure `std`, no optional feature flags pulling in extra crates
+- **Zero dependencies** — pure `std` by default (`default = []`), plus an opt-in zero-dependency `async` feature
 - **Compile-time SPSC contract** — `Producer<T>` and `Consumer<T>` are `Send` but not `Clone` and not `Sync` — sharing a half across threads is a compile error
-- **Minimal surface** — `try_push`, `try_pop`, `push_slice`, `pop_into_slice`, `len` — nothing else to audit
+- **Minimal surface** — `try_push`, `try_pop`, `push_slice`, `pop_into_slice`, `pop_batch`, `len`, plus opt-in `async_ring` — small and auditable
 
 ## Performance
 
@@ -45,11 +45,22 @@ Median of 3 runs, ±σ across runs. Results vary by hardware and thermal state.
 
 Slice ops yield ~1.9× throughput over single-item path at chunk≥8.
 
+### Async (`--features async`)
+
+Measured with `cargo bench --bench async_throughput --features async` (1M `usize` items, minimal `std` `ThreadWaker` + `thread::park`/`unpark` executor):
+
+| Benchmark                  | Median (ms) | ± σ (ms) | Throughput   |
+|----------------------------|-------------|----------|--------------|
+| async_spsc_1M_send_recv    | 30.80       | ± 1.30   | ~32.5M ev/s  |
+| async_spsc_1M_recv_batch64 | 50.86       | ± 22.89  | ~19.7M ev/s  |
+
+Median of 3 runs, ±σ across runs. Includes `SeqCst` fence checks per `try_send`/`try_recv` and OS thread park/unpark wakeups on empty/full transitions.
+
 ## Usage
 
 ```toml
 [dependencies]
-spsc-ring = "0.1"
+spsc-ring = "0.2"
 ```
 
 ```rust
@@ -151,8 +162,15 @@ loop {
 | `Producer::is_empty()`               | Returns `true` if buffer appears empty.                                                                             |
 | `Producer::is_full()`                | Returns `true` if buffer appears full.                                                                              |
 | `Consumer::is_empty()`               | Returns `true` if buffer appears empty.                                                                             |
-| `Producer::push_slice(&[T])`         | Push items from slice until full or disconnected. Returns count pushed. Requires `T: Copy`.                         |
-| `Consumer::pop_into_slice(&mut [T])` | Pop items into slice until empty, full, or disconnected. Returns count popped. Requires `T: Copy`.                  |
+| `Producer::push_slice(&[T])`                      | Push items from slice until full or disconnected. Returns count pushed. Requires `T: Copy`.                                       |
+| `Consumer::pop_into_slice(&mut [T])`              | Pop items into slice until empty, full, or disconnected. Returns count popped. Requires `T: Copy`.                                |
+| `Consumer::pop_batch(&mut Vec<T>, usize)`         | Drain up to `max` available items into `dst` (works for non-`Copy` types). Returns count popped.                                  |
+| `async_ring<T>(capacity)` *(feature `async`)*     | Create async SPSC pair `Ok((AsyncProducer<T>, AsyncConsumer<T>))` or `Err(InvalidCapacity)`.                                      |
+| `AsyncProducer::send(T).await` *(feature `async`)*| Async push with backpressure. Returns `Err(SendError(T))` if consumer dropped.                                                    |
+| `AsyncProducer::try_send(T)` *(feature `async`)*  | Non-blocking push that wakes a parked async consumer.                                                                             |
+| `AsyncConsumer::recv().await` *(feature `async`)* | Async pop. Returns `Err(RecvError)` if producer dropped and buffer empty.                                                         |
+| `AsyncConsumer::try_recv()` *(feature `async`)*   | Non-blocking pop that wakes a parked async producer.                                                                              |
+| `AsyncConsumer::recv_batch(&mut Vec<T>, usize).await` *(feature `async`)* | Await at least one item and drain up to `max` items into `dst`. Returns `Err(RecvError)` on disconnect when empty. |
 
 ## Examples
 
@@ -160,14 +178,18 @@ loop {
 |------|-------------|
 | [`examples/basic.rs`](examples/basic.rs) | `try_push` / `try_pop` single-item loop |
 | [`examples/bulk.rs`](examples/bulk.rs) | `push_slice` / `pop_into_slice` batch throughput |
+| [`examples/pop_batch.rs`](examples/pop_batch.rs) | `pop_batch` non-`Copy` batch drain (`String`) |
 | [`examples/wait_strategy.rs`](examples/wait_strategy.rs) | blocking `push` / `pop` with `WaitStrategy` |
 | [`examples/disconnect.rs`](examples/disconnect.rs) | producer drops early; consumer drains then exits on disconnect |
+| [`examples/async_ring.rs`](examples/async_ring.rs) | opt-in `async_ring` with `send` / `recv_batch` (`--features async`) |
 
 ```bash
 cargo run --example basic
 cargo run --example bulk
+cargo run --example pop_batch
 cargo run --example wait_strategy
 cargo run --example disconnect
+cargo run --example async_ring --features async
 ```
 
 ## MSRV
