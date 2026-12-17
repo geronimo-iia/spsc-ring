@@ -17,7 +17,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  test:
+  fmt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,33 +25,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.95"
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Verify zero default runtime dependencies
-        run: |
-          deps=$(cargo tree --no-default-features -e normal --prefix none | tail -n +2)
-          if [ -n "$deps" ]; then
-            echo "Unexpected runtime dependencies with --no-default-features:"
-            echo "$deps"
-            exit 1
-          fi
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy (--no-default-features)
         run: cargo clippy --no-default-features --all-targets -- -D warnings
 
       - name: Clippy (--all-features)
         run: cargo clippy --all-features --all-targets -- -D warnings
-
-      - name: Test (--no-default-features)
-        run: cargo test --no-default-features
-
-      - name: Test (--all-features)
-        run: cargo test --all-features
 
       - name: Rustdoc (--no-default-features)
         env:
@@ -63,18 +60,57 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --all-features
 
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Verify zero default runtime dependencies
+        run: |
+          deps=$(cargo tree --no-default-features -e normal --prefix none | tail -n +2)
+          if [ -n "$deps" ]; then
+            echo "Unexpected runtime dependencies with --no-default-features:"
+            echo "$deps"
+            exit 1
+          fi
+
+      - name: Test (--no-default-features)
+        run: cargo test --no-default-features
+
+      - name: Test (--all-features)
+        run: cargo test --all-features
+
       - name: Bench (compile only)
         run: cargo bench --no-run
 
       - name: Publish dry-run
         run: cargo publish --dry-run
 
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+
       - uses: taiki-e/install-action@v2.91.0
         with:
           tool: cargo-audit
 
       - name: Security audit
-        run: cargo audit
+        run: |
+          cargo generate-lockfile
+          cargo audit
 
   miri:
     runs-on: ubuntu-latest
@@ -87,6 +123,8 @@ jobs:
           components: miri
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Miri (--no-default-features)
         env:
@@ -108,6 +146,8 @@ jobs:
           toolchain: "1.95"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Loom (--no-default-features)
         run: RUSTFLAGS="--cfg loom" cargo test --no-default-features --lib loom_tests
