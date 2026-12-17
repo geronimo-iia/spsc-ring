@@ -53,6 +53,10 @@ use std::mem::MaybeUninit;
 #[cfg(not(loom))]
 mod sync {
     pub(crate) use std::sync::Arc;
+    #[cfg(feature = "async")]
+    pub(crate) use std::sync::Mutex;
+    #[cfg(feature = "async")]
+    pub(crate) use std::sync::atomic::fence;
     pub(crate) use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[repr(transparent)]
@@ -75,8 +79,18 @@ mod sync {
 mod sync {
     pub(crate) use loom::cell::UnsafeCell;
     pub(crate) use loom::sync::Arc;
+    #[cfg(feature = "async")]
+    pub(crate) use loom::sync::Mutex;
+    #[cfg(feature = "async")]
+    pub(crate) use loom::sync::atomic::fence;
     pub(crate) use loom::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 }
+
+#[cfg(feature = "async")]
+mod async_ring;
+
+#[cfg(feature = "async")]
+pub use async_ring::{AsyncConsumer, AsyncProducer, async_ring};
 
 use sync::{Arc, AtomicBool, AtomicUsize, Ordering, UnsafeCell};
 

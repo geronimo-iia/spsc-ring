@@ -10,7 +10,14 @@ documentation = "https://docs.rs/spsc-ring"
 keywords = ["spsc", "ring-buffer", "lock-free", "concurrency", "queue"]
 categories = ["concurrency", "data-structures"]
 
+[features]
+default = []
+async = []
+
 [dependencies]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [target.'cfg(loom)'.dependencies]
 loom = { version = "0.7", features = ["checkpoint"] }
