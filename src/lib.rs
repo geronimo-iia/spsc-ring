@@ -133,6 +133,8 @@ struct RingBuffer<T> {
 // SAFETY: The SPSC contract is enforced by the type system — only one Producer
 // and one Consumer exist. The sequence-number protocol ensures no data race.
 unsafe impl<T: Send> Send for RingBuffer<T> {}
+// SAFETY: Shared via Arc between the sole Producer and sole Consumer; all shared
+// fields are atomics or synchronized by the Acquire/Release sequence protocol.
 unsafe impl<T: Send> Sync for RingBuffer<T> {}
 
 impl<T> Drop for RingBuffer<T> {
@@ -243,8 +245,8 @@ pub enum TrySendError<T> {
 impl<T: std::fmt::Debug> std::fmt::Display for TrySendError<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TrySendError::Full(v) => write!(f, "buffer full; value: {:?}", v),
-            TrySendError::Disconnected(v) => write!(f, "consumer disconnected; value: {:?}", v),
+            TrySendError::Full(v) => write!(f, "buffer full; value: {v:?}"),
+            TrySendError::Disconnected(v) => write!(f, "consumer disconnected; value: {v:?}"),
         }
     }
 }
@@ -435,10 +437,10 @@ impl<T> Consumer<T> {
                 // Release writes, making any last push visible. Without this re-check,
                 // items written just before the producer dropped could be silently lost.
                 if slot.sequence.load(Ordering::Acquire) == expected {
-                    // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
-                    let value = slot
-                        .value
-                        .with_mut(|ptr| unsafe { (*ptr).assume_init_read() });
+                    let value = slot.value.with_mut(|ptr| {
+                        // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
+                        unsafe { (*ptr).assume_init_read() }
+                    });
                     slot.sequence.store(
                         head.wrapping_add(rb.mask).wrapping_add(1),
                         Ordering::Release,
@@ -451,12 +453,12 @@ impl<T> Consumer<T> {
             return Err(TryRecvError::Empty);
         }
 
-        // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
-        // assume_init_read performs a bitwise copy — safe because the producer wrote
-        // a valid T and we release the slot immediately after, ensuring no double-read.
-        let value = slot
-            .value
-            .with_mut(|ptr| unsafe { (*ptr).assume_init_read() });
+        let value = slot.value.with_mut(|ptr| {
+            // SAFETY: Sole consumer. Sequence check guarantees producer finished writing.
+            // assume_init_read performs a bitwise copy — safe because the producer wrote
+            // a valid T and we release the slot immediately after, ensuring no double-read.
+            unsafe { (*ptr).assume_init_read() }
+        });
         slot.sequence.store(
             head.wrapping_add(rb.mask).wrapping_add(1),
             Ordering::Release,
@@ -879,8 +881,9 @@ mod tests {
     #[test]
     fn wait_strategy_is_copy() {
         let s = WaitStrategy::Sleep(std::time::Duration::from_millis(1));
-        let _a = s;
-        let _b = s; // would fail to compile if not Copy
+        let (a, b) = (s, s); // would fail to compile if not Copy
+        assert!(matches!(a, WaitStrategy::Sleep(_)));
+        assert!(matches!(b, WaitStrategy::Sleep(_)));
     }
 
     #[test]
@@ -1025,7 +1028,7 @@ mod tests {
     }
 }
 
-#[cfg(loom)]
+#[cfg(all(test, loom))]
 mod loom_tests {
     use super::{TryRecvError, ring};
     use loom::thread;

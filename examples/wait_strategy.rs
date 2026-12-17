@@ -27,7 +27,7 @@ fn run(name: &str, strategy: WaitStrategy) {
 
     producer.join().unwrap();
     let last = consumer.join().unwrap();
-    println!("{}: received {} items, last={}", name, count, last);
+    println!("{name}: received {count} items, last={last}");
 }
 
 fn main() {
