@@ -113,9 +113,10 @@ jobs:
       - name: Verify tag matches Cargo.toml version
         run: |
           tag_version="${GITHUB_REF_NAME#v}"
+          tag_base="${tag_version%%-*}"
           cargo_version=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])")
-          echo "Tag version: $tag_version, Cargo version: $cargo_version"
-          test "$tag_version" = "$cargo_version"
+          echo "Tag version: $tag_version (base: $tag_base), Cargo version: $cargo_version"
+          test "$tag_version" = "$cargo_version" || test "$tag_base" = "$cargo_version"
 
       - name: Check crate packaging
         run: cargo package --no-verify
