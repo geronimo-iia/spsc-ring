@@ -88,8 +88,11 @@ jobs:
       - name: Test (--all-features)
         run: cargo test --all-features
 
-      - name: Bench (compile only)
-        run: cargo bench --no-run
+      - name: Bench (compile only, --no-default-features)
+        run: cargo bench --no-default-features --no-run
+
+      - name: Bench (compile only, --all-features)
+        run: cargo bench --all-features --no-run
 
       - name: Publish dry-run
         run: cargo publish --dry-run

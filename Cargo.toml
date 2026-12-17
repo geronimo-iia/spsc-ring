@@ -37,6 +37,11 @@ cognitive_complexity = "warn"
 name = "throughput"
 harness = false
 
+[[bench]]
+name = "async_throughput"
+harness = false
+required-features = ["async"]
+
 [[example]]
 name = "async_ring"
 required-features = ["async"]
