@@ -224,7 +224,7 @@ cargo run --example async_ring --features async
 
 ## MSRV
 
-Rust 1.95 (stable). No nightly required.
+Rust 1.100 (stable). No nightly required.
 
 ## License
 

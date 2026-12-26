@@ -2,7 +2,7 @@
 name = "spsc-ring"
 version = "0.2.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 description = "Lock-free SPSC ring buffer — sequence-number protocol, cache-line padded, zero dependencies"
 repository = "https://github.com/geronimo-iia/spsc-ring.git"
