@@ -425,7 +425,7 @@ mod tests {
 
         let mut dst = Vec::new();
         assert_eq!(block_on(rx.recv_batch(&mut dst, 0)), Ok(0));
-        assert!(dst.is_empty());
+        assert_eq!(dst, Vec::<String>::new());
 
         assert_eq!(block_on(rx.recv_batch(&mut dst, 2)), Ok(2));
         assert_eq!(dst, vec!["a", "b"]);

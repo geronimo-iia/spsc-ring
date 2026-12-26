@@ -1117,7 +1117,7 @@ mod tests {
         let (_tx, rx) = ring::<String>(4).unwrap();
         let mut dst = Vec::new();
         assert_eq!(rx.pop_batch(&mut dst, 4), 0);
-        assert!(dst.is_empty());
+        assert_eq!(dst, Vec::<String>::new());
     }
 
     #[test]
@@ -1126,7 +1126,7 @@ mod tests {
         tx.try_push(String::from("keep")).unwrap();
         let mut dst = Vec::new();
         assert_eq!(rx.pop_batch(&mut dst, 0), 0);
-        assert!(dst.is_empty());
+        assert_eq!(dst, Vec::<String>::new());
         assert_eq!(rx.try_pop(), Ok(String::from("keep")));
     }
 
