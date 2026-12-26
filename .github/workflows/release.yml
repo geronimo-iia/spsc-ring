@@ -92,7 +92,7 @@ jobs:
         with:
           toolchain: "1.95"
 
-      - uses: taiki-e/install-action@v2.91.0
+      - uses: taiki-e/install-action@v2.91.5
         with:
           tool: cargo-audit
 
